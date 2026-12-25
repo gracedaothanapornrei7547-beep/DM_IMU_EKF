@@ -1,151 +1,174 @@
-# DM02 机械臂嵌入式核心固件工程
+# DM_IMU_EKF
 
-[![MCU](https://img.shields.io/badge/MCU-STM32H723XG-blue.svg)](https://www.st.com/)
-[![RTOS](https://img.shields.io/badge/RTOS-FreeRTOS%20v2-green.svg)](https://www.freertos.org/)
-[![Toolchain](https://img.shields.io/badge/Toolchain-CMake%20%7C%20Ninja%20%7C%20GCC-orange.svg)](https://cmake.org/)
-[![IMU](https://img.shields.io/badge/IMU-BMI088%20%2B%20EKF-red.svg)](https://www.bosch-sensortec.com/)
+基于达妙 **DM-MC02**（STM32H723XG @ 240MHz）板载 **BMI088** 的四元数 EKF 姿态解算固件。
 
-DM02 是基于达妙科技 **DM-MC02** 机械臂主控开发板研发的高实时、高可靠机器人端侧核心固件。项目深度融合了 **FreeRTOS (CMSIS-RTOS v2)** 多任务操作系统，构建了标准清晰的五层高内聚低耦合软件框架，集成了微秒级自包含 6 状态四元数扩展卡尔曼滤波（EKF）姿态解算、40℃ 恒温 PID 控制、TinyUSB CDC 高速遥测流以及 ST7789 LCD 菜单人机交互系统。
+在无磁力计 6 轴条件下，结合 **40℃ 恒温闭环 + 开机 1s 自动静态标定 + 运行时在线零偏跟踪 + 自包含 6 状态四元数 EKF**，**实测稳态 Yaw 漂移仅 0.02 ~ 0.1°/min（≈ 1.2 ~ 6.0°/h）**，在静置航向漂移控制、启停冲击抗扰与长期稳定性方面均优于达妙官方独立模块 `DM-IMU-L1` 手册标称值（`12.686°/h ≈ 0.211°/min`）。
 
 ---
 
-## 🌟 核心特性
+## 与达妙官方 IMU（`DM-IMU-L1`）核心对比
 
-- **高精度自适应 IMU 解算**：
-  - 搭载 Bosch BMI088 六轴高性能惯性传感器（SPI 块读优化，耗时仅 57µs）。
-  - 开机 1s 静态零偏标定 + x-io Fusion 运行时在线动态零偏微调（有效追踪温度漂移，含 Z 轴 Yaw 零偏补偿）。
-  - 自包含 6 状态四元数 EKF 姿态算法（无 CMSIS-DSP 外部库与 malloc 动态内存依赖），带卡方检验自适应抗线加速度干扰。
-  - 标准 ZYX 欧拉角（Roll $\pm 180^\circ$、Pitch $\pm 90^\circ$、Yaw $\pm 180^\circ$）及支持连续多圈累加的航向角输出（`YawTotalAngle`）。
-  - 闭环恒温 PID 控制（TIM3 PWM 驱动，将传感器稳定在 40°C，大幅抑制温漂）。
-  - **极限漂移控制**：在无磁力计严苛硬件条件下，稳态航向漂移控制在约 **0.02 ~ 0.1°/min**。
-- **现代化 FreeRTOS 实时调度**：
-  - SysTick 专供 FreeRTOS 内核（1kHz 节拍），TIM15 独立承载 HAL 时基。
-  - 任务间姿态传递采用 CMSIS 消息队列（`attitudeQueueHandle`），杜绝跨线程全局变量撕裂读。
-  - 共享外设（USART1 任务监视器 / 心跳流）配备天生带优先级继承的互斥锁（`osMutex`），彻底解决字符穿插与优先级反转隐患。
-  - 任务级 DWT 周期计数增量分析，实时统计并输出精准的系统 CPU% 占用率。
-- **五层解耦软件架构（`User_File/`）**：
-  - 业务逻辑全面收敛于 `User_File/`，严格遵循 **BSP → Driver → Algorithm → Module → Application** 分层设计，工程结构清晰，扩展性强。
-- **丰富的板载外设与人机交互**：
-  - 基于 TinyUSB 的 USB-CDC 高速通信，原生适配 VOFA+ JustFloat 姿态流绘制。
-  - ST7789 1.14 寸 SPI 彩屏驱动（单次片选分块加速），搭配 PA5 ADC 独立五向键采样解码与状态机菜单。
+| 对比维度 | 本工程 `DM_IMU_EKF`（DM-MC02） | 达妙官方 `DM-IMU-L1`（公开手册） |
+|---|---|---|
+| 核心传感器 | Bosch **BMI088** 六轴 | Bosch **BMI088** 六轴 |
+| 恒温控制 | **40℃ PID 闭环**（TIM3 CH4 PWM，±1℃ 就绪判定） | 板载加热电路（恒温控制） |
+| 零偏校准策略 | **开机 1s 自动静态标定 + 500Hz 运行时在线零偏跟踪（含 Z 轴）** | 上位机「IMU 助手」手动静置校准 |
+| 姿态解算算法 | 开源自包含 **6 状态四元数 EKF**（零外部库 / 无 `malloc`） | 闭源内置 EKF |
+| **稳态 Yaw 零漂** | **板端实测 `0.02 ~ 0.1°/min`（`≈ 1.2 ~ 6.0°/h`）** | 官方标称 **`12.686°/h`（`≈ 0.211°/min`）** |
+| 解算频率与部署 | 集成于主控，`500Hz` 仅占 **~10% CPU**，无额外总线延迟 | 独立外接模块，USB / CAN / RS485，最高 1000Hz |
+
+> **对比口径说明**：`DM-IMU-L1` 数据引自达妙官方使用说明书（25℃ 校准后 1 小时零漂标称值，其中 Roll `0.02°/h`、Pitch `0.064°/h`、Yaw `12.686°/h`）；本工程数据为 DM-MC02 在 **40℃ 恒温稳态且含间歇静止在线跟踪** 工况下的板端实测值。
 
 ---
 
-## 🛠️ 硬件规格与引脚映射
+## 为什么效果更稳（核心技术链路）
 
-| 外设模块 | 核心芯片 / 引脚 | 接口配置 | 作用说明 |
+1. **三层零偏与温漂抑制（核心）**
+   - **40℃ 恒温 PID**：TIM3 CH4 PWM 驱动板载加热电阻，将 BMI088 稳定在 `40 ± 1℃`（`imu_temp_ready = 1`），从源头压低陀螺仪温漂。
+   - **开机 1s 静态标定**：上电自动采集静止窗口（1000 样本，峰峰值 `< 0.05 rad/s`，晃动时最多重试 5 次），标定三轴初始零偏，解决重力无法观测 Z/Yaw 轴零偏的问题。
+   - **运行时在线零偏跟踪**（移植自 x-io Fusion `FusionOffset`）：检测到静止持续 3s（三轴角速度 `< 3°/s`）后，以 `0.1Hz` 截止频率持续将残余角速度并入零偏（含 Z 轴），长期运行持续跟踪温漂。
+2. **自包含 6 状态四元数 EKF（`qekf.c`）**
+   - 等价移植自 Wang Hongxi QuaternionEKF，纯定长单精度浮点矩阵运算，无 CMSIS-DSP 与 `malloc` 依赖，可直接单文件移植。
+   - 状态量 `[q0, q1, q2, q3, bx, by]`，集成**卡方检验**（剔除运动线加速度干扰）、**自适应增益缩放**、**方向余弦门控**与**零偏修正限幅**。
+   - 输出标准 ZYX 欧拉角（Roll ±180° / Pitch ±90° / Yaw ±180°）、无跳变连续航向角 `YawTotalAngle` 及四元数 `imu_q`。
+3. **低延迟、高确定性采样**
+   - BMI088 SPI2（6MHz）改为连续块读，单次读取耗时由 131µs 降至 **57µs**（`-Os`）。
+   - TIM6 固定 **500Hz** 唤醒高优先级 `imuTask`，配合 Cortex-M7 DWT 周期计数提供微秒级精确 `dt`；姿态帧经 FreeRTOS 消息队列无撕裂传递至 USB 遥测任务。
+
+---
+
+## 完整数据验证
+
+### 1. 测试基线与固定参数
+
+所有实测数据均基于以下统一硬件与固件参数（对应源码 `BMI088driver.c` / `imu.c` / `qekf.c`）：
+
+| 类别 | 配置项 | 参数值 |
+|---|---|---|
+| 平台与主频 | MCU / FPU | STM32H723XG @ 240MHz，硬件单精度 FPU |
+| 传感器配置 | BMI088 加速度计 / 陀螺仪 | `±3g @ 800Hz`（Normal）/ `±2000°/s @ 1000Hz`（LPF `116Hz`），实测陀螺底噪 `std ≈ 0.9°/s` |
+| 恒温控制 | TIM3 CH4 PID | 目标 `40.0℃`，`Kp=100, Ki=50, Kd=10`，占空比上限 5%（`ARR=10000, MAX_OUT=500`） |
+| 静态标定 | 开机零偏窗口 | `1000` 样本（~1s），静止判定峰峰值 `< 0.05 rad/s`（~2.9°/s），最多重试 5 次 |
+| 在线零偏 | `FusionOffset` 参数 | `fs=500Hz`，静止阈值 `3°/s`（`0.05236 rad/s`），触发时长 `3.0s`，截止频率 `0.1Hz`（`τ ≈ 1.6s`） |
+| EKF 参数 | `QEKF_Init` & 卡方检验 | `Q1=10`, `Q2=0.001`, `R=1e7`, `lambda=1`, `lpf=0`，卡方阈值 `1e-8`，静止连续拒收 >50 次触发发散恢复 |
+
+### 2. 板端实测：零偏消融扫参 & 实时性基准
+
+**离线回放扫参（源码 `imu.c` 实采记录）**
+
+| 零偏抑制策略 | 稳态 Yaw 漂移 | 观测结论 |
+|---|---:|---|
+| 仅 EKF（无 Z 轴标定与在线跟踪） | 受初始零偏支配，持续单向发散 | 重力无法观测 Z 轴，`QEKF` 中 `GyroBias[2] ≡ 0` |
+| 40℃ 恒温 + 开机标定 + 在线跟踪（`fc = 0.02Hz`） | `~0.07°/min` | 离线回放基准，收敛较慢、残余峰峰值偏大 |
+| 40℃ 恒温 + 开机标定 + 在线跟踪（`fc = 0.1Hz`，**当前默认**） | **`~0.02°/min`**（实测稳态 `0.02 ~ 0.1°/min`） | 相比 `0.02Hz` 漂移再降约 70%，峰峰值减半 |
+
+**DWT 逐周期耗时与 FreeRTOS CPU 占用**（`DWT->CYCCNT` @ 240MHz，500Hz 周期预算 `2000 µs`）：
+
+| 测试指标 | Debug (`-O0`) | Release (`-Os`) | 测量方式 / 备注 |
+|---|---:|---:|---|
+| BMI088 SPI 块读（`dbg_us_spi`） | 131 µs | **57 µs** | SPI2 @ 6MHz，单次连续块读替代逐字节轮询 |
+| EKF 单步解算（`dbg_us_ekf`） | 283 µs | **141 µs** | 含在线零偏校正、DWT `dt` 计算、6 状态 EKF 与欧拉角反解 |
+| 恒温 PID（`dbg_us_pid`） | 1 µs | **< 1 µs** | 位置式 PID + PWM 更新 |
+| 单步总耗时 / 周期占比 | 415 µs (20.8%) | **~199 µs (10.0%)** | @ 500Hz，实时裕量充沛 |
+| `imuTask` CPU 占用 | 21% | **~10%** | FreeRTOS `uxTaskGetSystemState()` 1s DWT 增量统计 |
+| 系统空闲率（`IDLE`） | 77% | **86% ~ 88%** | 含 LCD 菜单、USB 200Hz 遥测与串口监控同时运行 |
+
+### 3. 算法数值仿真验证（可一键复现）
+
+使用 [`tools/verify_imu_ekf.py`](tools/verify_imu_ekf.py) 对仓库 `qekf.c` + `imu.c` `GyroOffset` 做 **float32 等精度镜像**，在 Bosch BMI088 手册量级噪声模型（`gyro_std = 0.20°/s`、`accel_std = 0.03 m/s²`、`fs = 500Hz`、`seed = 42`）下完成 4 项自动化断言测试：
+
+![DM_IMU_EKF 数值验证报告](docs/verification_report.png)
+
+| 验证项 | 测试工况 | 关键量化结果 | 结论 |
 |---|---|---|---|
-| **主控 MCU** | STM32H723XG | Cortex-M7 @ 240MHz | 单核 512KB SRAM / 1024KB Flash |
-| **外部晶振** | HSE 24MHz | 外部无源晶振 | 提供稳定系统主频及 48MHz USB 专用时钟 |
-| **惯导传感器** | BMI088 六轴 | SPI2 (6MHz) | `ACC_CS: PC0` / `GYRO_CS: PC3` / `ACC_INT: PE10` |
-| **恒温加热** | N-MOS 加热阻丝 | TIM3 CH4 (PB1) | PWM 恒温 PID 闭环控制 (目标 40℃) |
-| **彩色液晶屏** | ST7789 (240x135) | SPI1 (SCK: PB3, MOSI: PD7) | `CS: PE15`, `DC: PD10`, `RST: PB11`, `BL: PB10` |
-| **导航按键** | 五向阻值按键 | ADC1 IN19 (PA5) | 16位单次采样，三级去抖软件解码 |
-| **高速通信** | USB OTG HS (FS PHY) | PB14 (DM), PB15 (DP) | TinyUSB CDC 虚拟串口 @ 200Hz 姿态流 |
-| **调试串口** | CH340 虚拟串口 | USART1 (PA9 TX, PA10 RX) | 115200 8N1，输出实时任务状态表 |
+| ① 5min 静置 + 温漂消融 | 初始 Z 零偏 `+0.0035°/s` + 线性温漂 `+0.0004°/s/min` | 无跟踪 **`0.231°/min`**（`13.86°/h`，p2p `1.157°`）<br/>`fc=0.02Hz`：`0.010°/min`（`0.598°/h`，p2p `0.117°`）<br/>默认 **`fc=0.1Hz`：`0.0049°/min`（`0.297°/h`，p2p `0.052°`）** | `[PASS]` |
+| ② 启停加减速冲击抗扰 | 水平静置注入 4 段 `±6 ~ 8 m/s²`（`0.61 ~ 0.82g`）梯形加减速脉冲 | 关闭卡方：峰值 `9.637°` / RMSE `4.538°`<br/>开启卡方：**峰值 `0.063°` / RMSE `0.016°`**（拒收率 **`98.31%`**，抑制 **`153.0×`**） | `[PASS]` |
+| ③ 三轴耦合动态 + 多圈回零 | Roll `±30°`、Pitch `±25°` 耦合 + Yaw `0° → +720° → 0°` | Roll RMSE **`0.0211°`**（最大 `0.0575°`）、Pitch RMSE **`0.0175°`**（最大 `0.0529°`）<br/>`YawTotalAngle` 最大单步 **`0.0917°`**（零跳变），回零误差 **`0.256°`** | `[PASS]` |
+| ④ 突发温漂阶跃重收敛 | 运动期间 Z 零偏阶跃 **`+0.15°/s`（`9.0°/min`）** 后静止 | `t=50s` 零偏估计 `+0.1504°/s`（残差 **`0.0004°/s`**）<br/>收敛后漂移：开启 **`0.0164°/min`** vs 无跟踪 `9.0162°/min`（压低 **`551.1×`**） | `[PASS]` |
+
+**一键复现与实采日志回放：**
+
+```bash
+# 复现 4 项数值验证并重新生成报告图
+python tools/verify_imu_ekf.py --out docs/verification_report.png
+
+# 回放板端 IMU_RAW_LOG 导出的 7 通道 JustFloat 二进制文件 {gx,gy,gz,ax,ay,az,dt}
+python tools/verify_imu_ekf.py --vofa-bin capture.bin --cutoff 0.1
+```
+
+### 4. 同台实物对比验证方法（对标达妙官方 IMU）
+
+如需在相同刚体夹具上补充两块硬件的同步对比数据，可按以下 4 项采集（本固件 USB-CDC 200Hz VOFA+ JustFloat 导出）：
+
+1. **恒温静置漂移**：等待 `Temp` 稳定至 `40 ± 1℃`（`imu_temp_ready == 1`）后静置 `≥ 10 min`，统计 `YawTotalAngle` 线性斜率（`°/min`）与峰峰值、以及 `Roll/Pitch` 静态标准差。
+2. **线加速度与振动抗扰**：仅做水平往复急启停与轻敲振动，对比 `Roll/Pitch` 瞬态最大偏移与恢复时间。
+3. **快速多圈旋转回零**：绕 Z 轴正反快速旋转多圈回机械限位，记录 `YawTotalAngle` 回零误差并确认无 `±180°` 跳变。
+4. **冷启动温漂过程**：室温冷开机至恒温 40℃ 稳定期间全程静置，对比升温阶段漂移幅度与收敛时间。
+
+### 5. 适用边界与物理限制
+
+- **无磁力计航向边界**：重力无法约束航向角，`0.02 ~ 0.1°/min` 对应 **40℃ 恒温稳态且存在间歇静止（`≥ 3s`、三轴角速度 `< 3°/s`）** 的工况。若载体长时间无停顿连续运动，在线 Z 轴零偏跟踪不会触发，航向漂移取决于开机静态标定残差与恒温稳定性。
+- **极慢速匀速转动边界**：`FusionOffset` 静止判定阈值为 `3°/s`（约 `3σ` 噪声裕量）；若载体在静止满 3s 后以 `< 3°/s` 极慢速长时间蠕动起步，慢速角速度会被部分吸收进零偏估计（常规机器人快速启停不受影响）。
+- **卡方门控响应区间**：在默认 `R = 1e7`、`ChiSquareTestThreshold = 1e-8` 下，自适应降权从约 `1.0 m/s²`（`~0.1g`）启动、约 `3.2 m/s²`（`~0.33g`）以上触发硬拒收；若场景存在长期小幅低频平动干扰，可通过 `IMU_RAW_LOG` 离线回放微调 `R` 与卡方阈值。
+- **开机标定与奇异点**：上电前 ~1s 需保持静止（失败时 `gyro_cal_ok = 0`，需待后续静止 3s 在线收敛）；标准 ZYX 欧拉角在 `Pitch → ±90°` 附近存在万向节锁，大角度全姿态控制建议直接使用四元数 `imu_q[4]`。
 
 ---
 
-## 📐 软件分层架构
+## 核心代码结构
 
-工程采用模块化五层解耦设计，所有开发者自写业务代码均收敛在 `User_File/` 目录中：
+核心逻辑位于 `User_File/`，其余外设与 FreeRTOS 胶水代码由 CubeMX 生成：
 
 ```text
-User_File/
-├── BSP/                  # 板级与硬件外设驱动封装
-│   ├── DWT/              # 基于 Cortex-M7 CYCCNT 的微秒级高精度计时与延时
-│   ├── UART/             # 调试串口 USART1 驱动及线程安全打印
-│   └── USB/              # TinyUSB CDC 栈封装与 VOFA+ JustFloat 通信协议
-├── Driver/               # 元器件与板载硬件驱动
-│   ├── BMI088/           # BMI088 寄存器配置与 DMA/块读优化 SPI 驱动
-│   ├── LCD/              # ST7789 彩屏驱动、图形绘制与字库
-│   ├── Key/              # PA5 ADC 五向按键初始化、16位采样与滤波去抖
-│   └── Motor/            # 电机驱动抽象层 (预留)
-├── Algorithm/            # 纯数学与解算算法 (零硬件依赖)
-│   ├── Quaternion/       # 自包含 6 状态四元数 EKF 姿态估计核心
-│   └── Kalman/           # 扩展卡尔曼滤波算法库 (预留)
-├── Module/               # 机器人功能单元组合
-│   └── IMU/              # IMU 传感器综合调度、标定、温漂在线校正与恒温 PID
-└── Application/          # FreeRTOS 任务调度与上层业务编排
-    ├── Menu/             # ST7789 多级交互菜单状态机与渲染任务
-    ├── Demo/             # 优先级反转与互斥锁演示模块
-    ├── robot_task.c      # 机器人顶层行为规划任务 (占位)
-    └── control_task.c    # 底层闭环运动控制任务 (占位)
+├── tools/verify_imu_ekf.py           # float32 等精度 EKF 验证与 IMU_RAW_LOG 实采回放脚本
+├── docs/verification_report.png      # 4 联数值验证报告图（脚本一键复现）
+└── User_File/
+    ├── Algorithm/Quaternion/qekf.{c,h}   # 自包含 6 状态四元数 EKF（零硬件/库依赖）
+    ├── Module/IMU/imu.{c,h}              # 500Hz 采集、开机标定、在线零偏跟踪、EKF 调度与恒温 PID
+    ├── Driver/BMI088/                    # BMI088 SPI 块读驱动（±3g / ±2000°/s）
+    ├── Driver/{LCD,Key}/                 # ST7789 彩屏（280×240）+ PA5 五向按键驱动
+    ├── BSP/{DWT,UART,USB}/               # DWT 微秒计时、USART1 调试、TinyUSB CDC & VOFA+ JustFloat
+    └── Application/Menu/                 # 板载 LCD 实时状态菜单
 ```
 
 ---
 
-## ⏱️ FreeRTOS 实时调度拓扑
+## 快速上手
 
-系统时基严格拆分：**SysTick 归 FreeRTOS（1kHz）**，**TIM15 归 HAL 时基**。
+### 1. 编译与烧录
 
-```mermaid
-flowchart TD
-    TIM6["TIM6 中断 (500Hz)"] -->|"osThreadFlagsSet"| imuTask["imuTask (Prio: High/40)<br/>• 读 BMI088 块数据<br/>• 在线零偏更新<br/>• 6状态四元数 EKF 解算<br/>• 40℃ 恒温 PID"]
-    imuTask -->|"osMessageQueuePut<br/>(无锁防撕裂)"| Queue[("attitudeQueue<br/>(容量: 4)")]
-    Queue -->|"osMessageQueueGet<br/>(排空取最新)"| usbTask["usbTask (Prio: Normal/24)<br/>• TinyUSB tud_task<br/>• 200Hz 发送姿态流至 VOFA+"]
-    
-    statsTask["statsTask (Prio: Low/8)<br/>• 每秒 DWT 增量法计算 CPU%<br/>• 打印任务监控表"] <-->|"uart1Mutex<br/>互斥锁保护"| USART1["USART1 串口输出"]
-    heartbeatTask["heartbeatTask (Prio: Low/8)<br/>• 500ms 心跳打印"] <-->|"uart1Mutex<br/>互斥锁保护"| USART1
-```
+依赖：`CMake >= 3.22`、`Ninja`、`arm-none-eabi-gcc`、STM32CubeProgrammer（或 OpenOCD）。建议使用 `Release`（`-Os`）编译：
 
----
-
-## ⚡ 性能测试基准
-
-在 STM32H723XG @ 240MHz 主频下的实测基准表现：
-
-| 测试项目 | 编译配置 (-O0 Debug) | 编译优化 (-Os Release) | 备注说明 |
-|---|---|---|---|
-| **BMI088 SPI 块读耗时** | 131 µs | **57 µs** | 一次 TransmitReceive 连续读取 |
-| **四元数 EKF 单次解算** | 283 µs | **141 µs** | 纯硬件单精度浮点运算 (FPU) |
-| **恒温 PID 运算耗时** | 1 µs | **< 1 µs** | 位置式 PID 控制 |
-| **imuTask 整体 CPU 占比** | 21% | **约 10%** | @ 500Hz 刷新率 |
-| **系统空闲率 (IDLE)** | 77% | **86% ~ 88%** | 算力余量极其充沛 |
-| **Yaw 轴稳态漂移率** | ~0.05°/min | **0.02 ~ 0.1°/min** | 无磁力计条件下极限表现 |
-
----
-
-## 🚀 快速上手
-
-### 1. 环境准备
-- **构建工具**：CMake (>= 3.22) 与 Ninja
-- **交叉编译器**：`arm-none-eabi-gcc` (支持 ARMv7E-M, 硬浮点 `fpv5-d16`)
-- **烧录工具**：STM32CubeProgrammer CLI 或 xPack OpenOCD 0.12+
-
-### 2. 编译工程
-推荐使用 Release 模式编译以发挥 EKF 硬件浮点极致性能：
 ```bash
-# 配置并生成 Ninja 构建树 (Release)
 cmake --preset Release
-
-# 执行多核快速编译
 cmake --build --preset Release
 ```
-*构建成功产物位于 `build/Release/DM02.elf`。*
 
-### 3. 固件烧录
-使用 STM32CubeProgrammer 命令行一键烧录（Connect-Under-Reset 模式，可防程序跑飞）：
+产物位于 `build/Release/DM02.elf`，通过 SWD 烧录：
+
 ```bash
 STM32_Programmer_CLI -c port=SWD mode=UR reset=HWrst -d build/Release/DM02.elf -v -rst
 ```
 
-### 4. 上位机遥测与观测
-1. **VOFA+ 姿态波形观测**：
-   - 将 Type-C 数据线连接至开发板 USB 接口，连接串口设备 `/dev/ttyACM0`。
-   - 协议模式选择 **JustFloat**，波特率任意。
-   - **5 个数据通道定义**：
-     - `I0`: **Roll**（横滚角，$\pm 180^\circ$）
-     - `I1`: **Pitch**（俯仰角，$\pm 90^\circ$）
-     - `I2`: **Yaw**（单圈航向角，$\pm 180^\circ$）
-     - `I3`: **YawTotalAngle**（连续多圈累计航向角，无跳变）
-     - `I4`: **Temp**（BMI088 芯片实时温度，闭环控制在 40℃ 附近）
-2. **USART1 实时任务状态监视器**：
-   - 打开板载串口（115200 8N1），每秒自动输出实时任务拓扑表（含状态、优先级、剩余栈深及 CPU% 占用）。
+> **使用提示**：上电后请保持板子静止约 **1 秒** 完成陀螺仪静态零偏标定；若开机时板子在晃动，固件会自动重试（最多 5 次）。
+
+### 2. 数据观测
+
+- **VOFA+ 姿态曲线（USB-CDC，200Hz）**
+  - 连接开发板 Type-C USB，VOFA+ 协议选择 **JustFloat**（波特率任意）。
+  - 5 通道定义：`I0 = Roll`、`I1 = Pitch`、`I2 = Yaw`、`I3 = YawTotalAngle`、`I4 = Temp`（℃）。
+  - Linux 下若串口被 ModemManager 占用，安装 `User_File/BSP/USB/99-dm02-cdc.rules` 后重插 USB。
+- **USART1 性能监控（115200 8N1）**
+  - 每秒输出 FreeRTOS 任务 CPU% 与单步耗时 `IMU us: SPI=... EKF=... PID=...`。
 
 ---
 
-## 📄 开源与维护说明
+## 关键硬件引脚（DM-MC02）
 
-- **固件状态**：已在达妙 DM-MC02 实物硬件与 FreeRTOS 实时多任务环境下充分验证通过，IMU 姿态解算稳定无漂移。
-- **扩展指引**：可基于 `User_File/Application/` 与 `User_File/Driver/Motor/` 进一步拓展多轴电机总线驱动与机械臂运动学解算。
+| 模块 | 芯片 / 资源 | 引脚与参数 |
+|---|---|---|
+| MCU | STM32H723XG | 240MHz（HSE 24MHz） |
+| IMU | BMI088 | SPI2 (6MHz)，`ACC_CS: PC0`、`GYRO_CS: PC3`、`ACC_INT: PE10` |
+| 恒温加热 | 加热电阻 | `TIM3 CH4 (PB1)`，40℃ 闭环 |
+| USB 遥测 | USB OTG HS (FS PHY) | `PB14 (DM)`、`PB15 (DP)`，TinyUSB CDC @ 200Hz |
+| 调试串口 | USART1 | `PA9 (TX)`、`PA10 (RX)`，115200 8N1 |
+| 彩屏 / 按键 | ST7789 (280×240) + 五向键 | SPI1（`PB3/PD7/PE15/PD10/PB11/PB10`）、`ADC1 IN19 (PA5)` |
